@@ -68,6 +68,10 @@
 
 #include "of_security/plugin_common.h"
 
+#if defined(__ANDROID__)
+#include "of_smb/framework.h"
+#endif
+
 #include "of_smb/config.h"
 
 /*****************************  Common Section  *****************************/
@@ -930,7 +934,7 @@ struct ntlm_credentials *ntlm_create_credentials (const sasl_secret_t *passwd,
     result = SASL_NOMEM ;
   else
     {
-      result = ntlm_create_password_hash (passwd, 
+      result = ntlm_create_password_hash (passwd,
 					  credentials->password_hash) ;
 
       credentials->username = ofc_strdup (username) ;
@@ -1082,7 +1086,7 @@ static int ntlm_server_mech_step2(server_context_t *text,
     unsigned session_key_length ;
 
     if (!clientin || clientinlen < NTLM_TYPE3_MINSIZE ||
-	ofc_memcmp(clientin, NTLM_SIGNATURE, sizeof(NTLM_SIGNATURE)) || 
+	ofc_memcmp(clientin, NTLM_SIGNATURE, sizeof(NTLM_SIGNATURE)) ||
 	itohl(clientin + NTLM_TYPE_OFFSET) != NTLM_TYPE_RESPONSE)
       {
 	SETERROR(sparams->utils, "client didn't issue valid NTLM response");
@@ -1137,10 +1141,11 @@ static int ntlm_server_mech_step2(server_context_t *text,
     /* fetch user's password */
     result = sparams->utils->prop_request(sparams->propctx, password_request);
     if (result != SASL_OK) goto cleanup;
-    
+
     /* this will trigger the getting of the aux properties */
     result = sparams->canon_user(sparams->utils->conn, authid, authid_len,
 				 SASL_CU_AUTHID | SASL_CU_AUTHZID, oparams);
+#if !defined(__ANDROID__)
     if (result != SASL_OK) goto cleanup;
 
     result = sparams->utils->prop_getnames(sparams->propctx,
@@ -1170,12 +1175,12 @@ static int ntlm_server_mech_step2(server_context_t *text,
       result = SASL_NOMEM;
       goto cleanup;
     }
-	
+
     password->len = (unsigned int) pass_len;
     ofc_strncpy((OFC_CHAR *) password->data, auxprop_values[0].values[0], pass_len + 1);
-
     /* erase the plaintext password */
     sparams->utils->prop_erase(sparams->propctx, password_request[0]);
+#endif
 
     /* calculate our own response(s) and compare with client's */
     result = SASL_OK;
@@ -1193,30 +1198,72 @@ static int ntlm_server_mech_step2(server_context_t *text,
 		       &timestamp,
 		       nt_resp+MD5_DIGEST_LENGTH, nt_resp_len-MD5_DIGEST_LENGTH) == OFC_TRUE)
 	  {
+#if defined(__ANDROID__)
+	    /*
+	     * Android: Use CloudHub for verification instead of local password
+	     */
+	    unsigned char session_key[NTLM_SESSKEY_LENGTH] ;
+
+	    /* Allocate credentials structure to store session key */
+	    text->credentials = ofc_malloc(sizeof(struct ntlm_credentials)) ;
+	    if (text->credentials == OFC_NULL)
+	      {
+		result = SASL_NOMEM ;
+	      }
+	    else
+	      {
+		text->credentials->username = OFC_NULL;
+		text->credentials->domain = OFC_NULL;
+
+		/* Call CloudHub via JNI callback */
+		if (callOnServerAuthenticationRequired(authid,
+						       domain != OFC_NULL ? domain : "",
+						       (const unsigned char *)text->nonce,
+						       NTLM_NONCE_LENGTH,
+						       nt_resp,
+						       nt_resp_len,
+						       session_key,
+						       NTLM_SESSKEY_LENGTH) == OFC_TRUE)
+		  {
+		    /* CloudHub verified - copy session key to credentials */
+		    ofc_memcpy(text->credentials->user_session_key,
+			       session_key, NTLM_SESSKEY_LENGTH) ;
+		    result = SASL_OK ;
+		  }
+		else
+		  {
+		    /* CloudHub rejected */
+		    ofc_free(text->credentials) ;
+		    text->credentials = OFC_NULL ;
+		    SETERROR(sparams->utils, "CloudHub authentication failed");
+		    result = SASL_BADAUTH ;
+		  }
+	      }
+#else
 	    unsigned char proof[MD5_DIGEST_LENGTH] ;
 
 	    /*
 	     * What about client nonce?
 	     */
-	    text->credentials = 
+	    text->credentials =
 	      ntlm_create_credentials (password, authid, domain,
-				       (const unsigned char *) 
+				       (const unsigned char *)
 				       text->nonce, timestamp) ;
-	    ntlm_proof (text->credentials, 
+	    ntlm_proof (text->credentials,
 			nt_resp+MD5_DIGEST_LENGTH, nt_resp_len-MD5_DIGEST_LENGTH,
 			proof) ;
 
-	    if (ofc_memcmp(nt_resp, proof, MD5_DIGEST_LENGTH)) 
+	    if (ofc_memcmp(nt_resp, proof, MD5_DIGEST_LENGTH))
 	      {
 		ntlm_free_credentials (text->credentials) ;
-		text->credentials = 
+		text->credentials =
 		  ntlm_create_credentials (password, authid, OFC_NULL,
-					   (const unsigned char *) 
+					   (const unsigned char *)
 					   text->nonce, timestamp) ;
-		ntlm_proof (text->credentials, 
+		ntlm_proof (text->credentials,
 			    nt_resp+MD5_DIGEST_LENGTH, nt_resp_len-MD5_DIGEST_LENGTH,
 			    proof) ;
-		if (ofc_memcmp(nt_resp, proof, MD5_DIGEST_LENGTH)) 
+		if (ofc_memcmp(nt_resp, proof, MD5_DIGEST_LENGTH))
 		  {
 		    ntlm_free_credentials(text->credentials) ;
 		    text->credentials = OFC_NULL ;
@@ -1230,6 +1277,7 @@ static int ntlm_server_mech_step2(server_context_t *text,
 		 * string the client has */
 		result = ntlm_sesskey (text->credentials, nt_resp) ;
 	      }
+#endif
 	  }
 	else
 	  {

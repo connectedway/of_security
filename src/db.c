@@ -56,6 +56,10 @@
 
 #include "of_security/plugin_common.h"
 
+#if defined(__ANDROID__)
+#include "of_smb/framework.h"
+#endif
+
 static int of_security_db_getdata(const sasl_utils_t *utils,
 			   sasl_conn_t *conn,
 			   const char *authid,
@@ -65,14 +69,20 @@ static int of_security_db_getdata(const sasl_utils_t *utils,
 			   const OFC_SIZET max_out,
 			   OFC_SIZET *out_len)
 {
+  int ret ;
+
+
+#if defined(__ANDROID__)
+  *out_len = 0;
+  out[0] = '\0';
+  ret = SASL_OK;
+#else
   OFC_CHAR *cstrPass ;
   OFC_CHAR *cstrUser ;
   OFC_CTCHAR *tstrPass ;
   OFC_CTCHAR *tstrUser ;
-  int ret ;
 
   cstrPass = OFC_NULL ;
-
 #if defined(OF_SMB_SERVER)
   if (ofc_strcmp (propName, "userPassword") == 0)
     {
@@ -96,6 +106,7 @@ static int of_security_db_getdata(const sasl_utils_t *utils,
     }
   else
     ret = SASL_NOUSER ;
+#endif
   return (ret) ;
 }
 
