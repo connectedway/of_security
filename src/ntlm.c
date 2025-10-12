@@ -997,6 +997,93 @@ struct ntlm_credentials *ntlm_create_credentials (const sasl_secret_t *passwd,
   return (credentials) ;
 }
 
+#if defined(__ANDROID__)
+struct ntlm_credentials *ntlm_create_credentials_with_hash (const unsigned char *hash,
+						  const char *username,
+						  const char *domain,
+						  const unsigned char 
+						  challenge[NTLM_NONCE_LENGTH],
+						  const unsigned char
+						  timestamp[8])
+{
+  int result ;
+  struct ntlm_credentials *credentials ;
+  HMAC_MD5_CTX ctx ;
+  unsigned char *unicode_username ;
+  unsigned char *unicode_domain ;
+  unsigned char *upper_username ;
+  unsigned char *upper_domain ;
+  OFC_SIZET username_length = 0 ;
+  OFC_SIZET domain_length = 0 ;
+
+  credentials = ofc_malloc (sizeof (struct ntlm_credentials)) ;
+  if (credentials == OFC_NULL)
+    result = SASL_NOMEM ;
+  else
+    {
+      ofc_memcpy(credentials->password_hash, hash, MD4_DIGEST_LENGTH);
+
+      credentials->username = ofc_strdup (username) ;
+      credentials->domain = ofc_strdup (domain) ;
+      ofc_memcpy (credentials->server_challenge, challenge, 
+		   NTLM_NONCE_LENGTH) ;
+      ofc_memcpy (credentials->timestamp, timestamp, 8) ;
+
+      unicode_username = OFC_NULL ;
+      upper_username = (unsigned char *) ofc_strdup (credentials->username) ;
+      if (upper_username != OFC_NULL)
+	{
+	  username_length = ofc_strlen (credentials->username) ;
+	  ucase ((char *) upper_username, username_length) ;
+	  unicode_username = 
+	    ofc_malloc (username_length * sizeof (OFC_UINT16)) ;
+	  if (unicode_username != OFC_NULL)
+	    to_unicode (unicode_username, upper_username, username_length) ;
+	  ofc_free (upper_username) ;
+	}
+	    
+      unicode_domain = OFC_NULL ;
+      upper_domain = (unsigned char *) ofc_strdup (credentials->domain) ;
+      if (upper_domain != OFC_NULL)
+	{
+	  
+	  domain_length = ofc_strlen (credentials->domain) ;
+	  unicode_domain = 
+	    ofc_malloc (domain_length * sizeof (OFC_UINT16)) ;
+	  if (unicode_domain != OFC_NULL)
+	    to_unicode (unicode_domain, upper_domain, domain_length) ;
+	  ofc_free (upper_domain) ;
+	}
+	    
+      if (unicode_username != OFC_NULL)
+	{
+	  of_security_hmac_md5_init (&ctx, credentials->password_hash,
+				    sizeof (credentials->password_hash)) ;
+	  of_security_hmac_md5_update(&ctx, unicode_username, 
+				     username_length * sizeof (OFC_UINT16)) ;
+	  if (unicode_domain != OFC_NULL)
+	    {
+	      of_security_hmac_md5_update(&ctx, unicode_domain, 
+					 domain_length * sizeof (OFC_UINT16)) ;
+	    }
+	  of_security_hmac_md5_final(credentials->credentials_hash,&ctx);
+	}
+      else
+	{
+	  ofc_free (credentials->username) ;
+	  ofc_free (credentials->domain) ;
+	  ofc_free (credentials) ;
+	  credentials = OFC_NULL ;
+	}
+      if (unicode_username != OFC_NULL)
+	ofc_free (unicode_username) ;
+      if (unicode_domain != OFC_NULL)
+	ofc_free (unicode_domain) ;
+    }
+  return (credentials) ;
+}
+#endif
+
 OFC_VOID ntlm_free_credentials (struct ntlm_credentials *credentials)
 {
   if (credentials->username)
@@ -1987,11 +2074,15 @@ static int ntlm_client_mech_step2(client_context_t *text,
     char *authid = OFC_NULL;
     sasl_secret_t *password = OFC_NULL;
     unsigned int free_password = 0 ; /* set if we need to free password */
+#if defined(__ANDROID__)
+    unsigned char *password_hash = OFC_NULL;
+#endif
     char *domain = OFC_NULL;
     char *plug_timestamp = OFC_NULL;
     unsigned char timestamp[8] ;
     int auth_result = SASL_OK;
     int pass_result = SASL_OK;
+    int hash_result = SASL_OK;
     int domain_result = SASL_OK;
     int timestamp_result = SASL_OK;
     uint32 flags = 0;
@@ -2025,6 +2116,16 @@ static int ntlm_client_mech_step2(client_context_t *text,
 	    return auth_result;
     }
     
+#if defined(__ANDROID__)
+    /* try to get the password hash */
+    if (password_hash == OFC_NULL) {
+      hash_result = of_security_plug_get_password_hash(params->utils, (char **) &password_hash, prompt_need);
+	
+      if ((hash_result != SASL_OK) && (hash_result != SASL_INTERACT))
+	return hash_result;
+    }
+#endif
+
     /* try to get the password */
     if (password == OFC_NULL) {
 	pass_result = of_security_plug_get_password(params->utils, &password,
@@ -2043,7 +2144,7 @@ static int ntlm_client_mech_step2(client_context_t *text,
 	    return domain_result;
     }
 
-    /* try to get the password */
+    /* try to get the timestamp */
     if (plug_timestamp == OFC_NULL) {
       timestamp_result = 
 	of_security_plug_get_timestamp(params->utils, &plug_timestamp,
@@ -2072,6 +2173,7 @@ static int ntlm_client_mech_step2(client_context_t *text,
     
     /* if there are prompts not filled in */
     if ((auth_result == SASL_INTERACT) || (pass_result == SASL_INTERACT) ||
+	(hash_result == SASL_INTERACT) ||
 	(domain_result == SASL_INTERACT) || 
 	(timestamp_result == SASL_INTERACT)) {
 	/* make the prompt list */
@@ -2082,9 +2184,15 @@ static int ntlm_client_mech_step2(client_context_t *text,
 				    OFC_NULL, OFC_NULL,
 				    OFC_NULL,
 				    OFC_NULL,
+
 				    pass_result == SASL_INTERACT ?
 				    "Please enter your password" : 
 				    OFC_NULL, OFC_NULL,
+
+				    hash_result == SASL_INTERACT ?
+				    "Please enter your password hash" : 
+				    OFC_NULL, OFC_NULL,
+
 				    OFC_NULL, OFC_NULL, OFC_NULL,
 				    OFC_NULL, 
 				    domain_result == SASL_INTERACT ?
@@ -2180,11 +2288,19 @@ static int ntlm_client_mech_step2(client_context_t *text,
 	 * srv challenge
 	 * cli data (blob)
 	 */
+#if defined(__ANDROID__)
+	credentials = 
+	  ntlm_create_credentials_with_hash (password_hash, oparams->authid, domain,
+				   (const unsigned char *) 
+				   serverin + NTLM_TYPE2_CHALLENGE_OFFSET, 
+				   timestamp) ;
+#else
 	credentials = 
 	  ntlm_create_credentials (password, oparams->authid, domain,
 				   (const unsigned char *) 
 				   serverin + NTLM_TYPE2_CHALLENGE_OFFSET, 
 				   timestamp) ;
+#endif
 	text->credentials = credentials ;
 
 	/* so smbowfencrypt_ntv2 takes ntlm_v2_hash( credentals hash), 
@@ -2274,11 +2390,13 @@ static int ntlm_client_mech_step2(client_context_t *text,
 
   cleanup:
     ofc_free (authid) ;
+#if defined(__ANDROID__)
+    ofc_free (password_hash);
+#endif
     ofc_free (domain) ;
     if (tname) params->utils->free(tname);
     if (resp) ofc_free(resp) ;
     if (free_password) ofc_free (password) ;
-
     return result;
 }
 

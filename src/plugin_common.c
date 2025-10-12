@@ -186,8 +186,9 @@ int of_security_plug_get_simple(const sasl_utils_t *utils,
     ret = utils->getcallback(utils->conn, id, (sasl_callback_ft *)&simple_cb, &simple_context);
 
     if (ret == SASL_FAIL && !required)
+      {
 	return SASL_OK;
-
+      }
     if (ret == SASL_OK && simple_cb) {
 	ret = simple_cb(simple_context, id, result, OFC_NULL);
 	if (ret != SASL_OK)
@@ -257,7 +258,6 @@ int of_security_plug_get_password(const sasl_utils_t *utils, sasl_secret_t **pas
 	    return SASL_BADPARAM;
 	}
     }
-
     return ret;
 }
 
@@ -269,6 +269,7 @@ int of_security_plug_make_prompts(const sasl_utils_t *utils,
 			    const char *user_prompt, const char *user_def,
 			    const char *auth_prompt, const char *auth_def,
 			    const char *pass_prompt, const char *pass_def,
+			    const char *hash_prompt, const char *hash_def,
 			    const char *echo_chal,
 			    const char *echo_prompt, const char *echo_def,
 			    const char *realm_chal,
@@ -283,6 +284,7 @@ int of_security_plug_make_prompts(const sasl_utils_t *utils,
     if (user_prompt) num++;
     if (auth_prompt) num++;
     if (pass_prompt) num++;
+    if (hash_prompt) num++;
     if (echo_prompt) num++;
     if (realm_prompt) num++;
     if (timestamp_prompt) num++;
@@ -334,6 +336,15 @@ int of_security_plug_make_prompts(const sasl_utils_t *utils,
 	(prompts)->challenge = "Password";
 	(prompts)->prompt = pass_prompt;
 	(prompts)->defresult = pass_def;
+
+	prompts++;
+    }
+
+    if (hash_prompt) {
+	(prompts)->id = SASL_CB_HASH;
+	(prompts)->challenge = "Password Hash";
+	(prompts)->prompt = hash_prompt;
+	(prompts)->defresult = hash_def;
 
 	prompts++;
     }

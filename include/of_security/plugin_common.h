@@ -133,6 +133,8 @@ void _plug_free_secret(const sasl_utils_t *utils, sasl_secret_t **secret);
 
 #define of_security_plug_get_userid(utils, result, prompt_need) \
 	of_security_plug_get_simple(utils, SASL_CB_USER, 0, result, prompt_need)
+#define of_security_plug_get_password_hash(utils, result, prompt_need) \
+	of_security_plug_get_simple(utils, SASL_CB_HASH, 0, result, prompt_need)
 #define of_security_plug_get_timestamp(utils, result, prompt_need) \
 	of_security_plug_get_simple(utils, SASL_CB_TIMESTAMP, 1, result, prompt_need)
 #define of_security_plug_get_authid(utils, result, prompt_need) \
@@ -158,6 +160,7 @@ int of_security_plug_make_prompts(const sasl_utils_t *utils,
 		       const char *user_prompt, const char *user_def,
 		       const char *auth_prompt, const char *auth_def,
 		       const char *pass_prompt, const char *pass_def,
+		       const char *hash_prompt, const char *hash_def,
 		       const char *echo_chal,
 		       const char *echo_prompt, const char *echo_def,
 		       const char *realm_chal,

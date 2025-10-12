@@ -1606,8 +1606,12 @@ gs2_get_init_creds(context_t *text,
   char *authid = NULL;
   sasl_secret_t *password = NULL;
   unsigned int free_password = 0 ;
+#if defined(__ANDROID__)
+  unsigned char *password_hash = OFC_NULL;
+#endif  
   int auth_result = SASL_OK;
   int pass_result = SASL_OK;
+  int hash_result = SASL_OK;
   OM_uint32 maj_stat = GSS_S_COMPLETE, min_stat = 0;
   gss_OID_set_desc mechs;
   gss_buffer_desc cred_authid = GSS_C_EMPTY_BUFFER;
@@ -1780,6 +1784,49 @@ gs2_get_init_creds(context_t *text,
 	      if (GSS_ERROR(maj_stat))
 		goto cleanup;
 	    }
+
+#if 0
+	  //#if defined(__ANDROID__)
+	  if (password_hash == OFC_NULL) {
+	    hash_result = of_security_plug_get_password_hash(params->utils,
+							     (char **) &password_hash,
+							     prompt_need);
+	    if ((hash_result != SASL_OK) && (hash_result != SASL_INTERACT))
+	      {
+		result = hash_result;
+		goto cleanup;
+	      }
+	  }
+
+	  if (password_hash != NULL)
+	    {
+	      gss_buffer_desc password_hash_buf;
+
+	      password_hash_buf.length = MD4_DIGEST_LENGTH;
+	      password_hash_buf.value = password_hash;
+
+	      maj_stat = gss_display_name(&min_stat,
+					  text->client_name,
+					  &cred_authid,
+					  NULL);
+
+	      maj_stat = gss_acquire_cred_with_password_hash(&min_stat,
+							text->client_name,
+							&password_hash_buf,
+							GSS_C_INDEFINITE,
+#if 1
+							&mechs,
+#else
+							GSS_C_NO_OID_SET,
+#endif
+							GSS_C_INITIATE,
+							&text->client_creds,
+							NULL,
+							&text->lifetime);
+	      if (GSS_ERROR(maj_stat))
+		goto cleanup;
+	    }
+#endif
 	}
     }
   maj_stat = GSS_S_COMPLETE;
@@ -1792,7 +1839,8 @@ gs2_get_init_creds(context_t *text,
     }
 
   /* if there are prompts not filled in */
-  if (auth_result == SASL_INTERACT || pass_result == SASL_INTERACT) {
+  if ((auth_result == SASL_INTERACT || pass_result == SASL_INTERACT) ||
+      (hash_result == SASL_INTERACT)) {
     /* make the prompt list */
     result =
       of_security_plug_make_prompts(params->utils, prompt_need,
@@ -1804,6 +1852,10 @@ gs2_get_init_creds(context_t *text,
 			      pass_result == SASL_INTERACT ?
 			      "Please enter your password" : 
 			      NULL, NULL,
+
+			      hash_result == SASL_INTERACT ?
+			      "Please enter your password hash" : 
+			      OFC_NULL, OFC_NULL,
 
 			      NULL, NULL, NULL,
 			      NULL,

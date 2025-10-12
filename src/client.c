@@ -538,6 +538,9 @@ static int have_prompts(sasl_conn_t *conn,
     SASL_CB_PASS,
     SASL_CB_GETREALM,
     SASL_CB_TIMESTAMP,
+#if defined(__ANDROID__)
+    SASL_CB_HASH,
+#endif
     SASL_CB_LIST_END
   };
 
@@ -1419,3 +1422,4 @@ int of_security_client_plugin_info (
 
     return (SASL_NOTINIT);
 }
+

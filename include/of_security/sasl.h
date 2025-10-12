@@ -496,6 +496,7 @@ typedef int sasl_getsimple_t(void *context, int id,
 #define SASL_CB_CNONCE       0x4007  /* caller supplies client-nonce
 				      * primarily for testing purposes */
 #define SASL_CB_TIMESTAMP    0x4009  /* Timestamp for negotiation */
+#define SASL_CB_HASH         0x400A /* Callback for getting password hash */
 
 /* get a sasl_secret_t (plaintext password with length)
  * inputs:
@@ -547,6 +548,7 @@ typedef int sasl_getrealm_t(void *context, int id,
 			    const char **availrealms,
 			    const char **result);
 #define SASL_CB_GETREALM (0x4008) /* realm to attempt authentication in */
+
 
 /* server callbacks:
  */
