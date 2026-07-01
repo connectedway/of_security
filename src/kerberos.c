@@ -1930,6 +1930,7 @@ static int gssapi_client_mech_step(void *conn_context,
 						NULL, NULL, /* user */
 						NULL, NULL, /* auth */
 						NULL, NULL, /* pass */
+						NULL, NULL, /* hash */
 						NULL, NULL, NULL, /* echo */
 						NULL, "Domain: ", NULL,
 						NULL, NULL);
