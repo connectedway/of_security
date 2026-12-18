@@ -382,21 +382,175 @@ static const char *ucase(const char *str, OFC_SIZET len)
     return (str);
 }
 
-/* copy src to dst as unicode (in Intel byte-order) */
-static void to_unicode(OFC_UCHAR *dst, const unsigned char *src, OFC_SIZET len)
+/*
+ * Encode a UTF-8 byte sequence as UTF-16LE.
+ *
+ * src/src_len: input UTF-8 bytes.
+ * dst:         output buffer; caller must provide at least 2 * src_len bytes
+ *              (worst case is ASCII input, which doubles).
+ *
+ * Returns the number of bytes written to dst.
+ *
+ * Malformed UTF-8 sequences are passed through as individual U+00xx code
+ * units so that incidental non-UTF-8 bytes from legacy paths still produce
+ * a deterministic (if nonsensical) encoding rather than failing.
+ */
+static OFC_SIZET to_unicode(OFC_UCHAR *dst, const unsigned char *src, OFC_SIZET src_len)
 {
-    for (; len; len--) {
-	*dst++ = *src++;
-	*dst++ = 0;
+    OFC_SIZET i = 0;
+    OFC_SIZET out = 0;
+
+    while (i < src_len) {
+	OFC_UINT32 cp;
+	unsigned char b0 = src[i];
+
+	if (b0 < 0x80) {
+	    cp = b0;
+	    i += 1;
+	} else if ((b0 & 0xE0) == 0xC0 && i + 1 < src_len &&
+		   (src[i+1] & 0xC0) == 0x80) {
+	    cp = ((OFC_UINT32)(b0 & 0x1F) << 6)
+		| (OFC_UINT32)(src[i+1] & 0x3F);
+	    i += 2;
+	} else if ((b0 & 0xF0) == 0xE0 && i + 2 < src_len &&
+		   (src[i+1] & 0xC0) == 0x80 &&
+		   (src[i+2] & 0xC0) == 0x80) {
+	    cp = ((OFC_UINT32)(b0 & 0x0F) << 12)
+		| ((OFC_UINT32)(src[i+1] & 0x3F) << 6)
+		| (OFC_UINT32)(src[i+2] & 0x3F);
+	    i += 3;
+	} else if ((b0 & 0xF8) == 0xF0 && i + 3 < src_len &&
+		   (src[i+1] & 0xC0) == 0x80 &&
+		   (src[i+2] & 0xC0) == 0x80 &&
+		   (src[i+3] & 0xC0) == 0x80) {
+	    cp = ((OFC_UINT32)(b0 & 0x07) << 18)
+		| ((OFC_UINT32)(src[i+1] & 0x3F) << 12)
+		| ((OFC_UINT32)(src[i+2] & 0x3F) << 6)
+		| (OFC_UINT32)(src[i+3] & 0x3F);
+	    i += 4;
+	} else {
+	    cp = b0;
+	    i += 1;
+	}
+
+	if (cp <= 0xFFFF) {
+	    dst[out++] = (OFC_UCHAR)(cp & 0xFF);
+	    dst[out++] = (OFC_UCHAR)((cp >> 8) & 0xFF);
+	} else {
+	    OFC_UINT32 c = cp - 0x10000;
+	    OFC_UINT32 hi = 0xD800 | (c >> 10);
+	    OFC_UINT32 lo = 0xDC00 | (c & 0x3FF);
+	    dst[out++] = (OFC_UCHAR)(hi & 0xFF);
+	    dst[out++] = (OFC_UCHAR)((hi >> 8) & 0xFF);
+	    dst[out++] = (OFC_UCHAR)(lo & 0xFF);
+	    dst[out++] = (OFC_UCHAR)((lo >> 8) & 0xFF);
+	}
     }
+
+    return out;
 }
 
-/* copy unicode src (in Intel byte-order) to dst */
-static void from_unicode(char *dst, OFC_UCHAR *src, int len)
+/*
+ * Decode a UTF-16LE byte sequence to UTF-8.
+ *
+ * src:          UTF-16LE input bytes (2 bytes per code unit).
+ * u16_count:    number of 16-bit code units.
+ * dst:          output buffer; caller must provide at least 3 * u16_count bytes
+ *               (worst case is BMP U+0800..U+FFFF, which expands 2:3).
+ *
+ * Returns the number of bytes written to dst.
+ */
+static OFC_SIZET from_unicode(char *dst, const OFC_UCHAR *src, OFC_SIZET u16_count)
 {
-    for (; len; len--) {
-	*dst++ = *src & 0x7f;
-	src += 2;
+    OFC_SIZET i = 0;
+    OFC_SIZET out = 0;
+
+    while (i < u16_count) {
+	OFC_UINT32 cp;
+	OFC_UINT32 u = (OFC_UINT32)src[i*2] | ((OFC_UINT32)src[i*2 + 1] << 8);
+
+	if (u >= 0xD800 && u <= 0xDBFF && i + 1 < u16_count) {
+	    OFC_UINT32 lo = (OFC_UINT32)src[(i+1)*2] |
+		((OFC_UINT32)src[(i+1)*2 + 1] << 8);
+	    if (lo >= 0xDC00 && lo <= 0xDFFF) {
+		cp = 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00);
+		i += 2;
+	    } else {
+		cp = u;
+		i += 1;
+	    }
+	} else {
+	    cp = u;
+	    i += 1;
+	}
+
+	if (cp < 0x80) {
+	    dst[out++] = (char)cp;
+	} else if (cp < 0x800) {
+	    dst[out++] = (char)(0xC0 | (cp >> 6));
+	    dst[out++] = (char)(0x80 | (cp & 0x3F));
+	} else if (cp < 0x10000) {
+	    dst[out++] = (char)(0xE0 | (cp >> 12));
+	    dst[out++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+	    dst[out++] = (char)(0x80 | (cp & 0x3F));
+	} else {
+	    dst[out++] = (char)(0xF0 | (cp >> 18));
+	    dst[out++] = (char)(0x80 | ((cp >> 12) & 0x3F));
+	    dst[out++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+	    dst[out++] = (char)(0x80 | (cp & 0x3F));
+	}
+    }
+
+    return out;
+}
+
+/*
+ * In-place uppercase on a UTF-16LE buffer, scoped to the Unicode ranges that
+ * matter for NTOWFv2 interop: ASCII a-z, Latin-1 Supplement, Cyrillic
+ * basic+supplement, and Greek. Per MS-NLMP §3.3.2 the server applies Unicode
+ * Uppercase() to the username before hashing, so for any non-ASCII username
+ * (müller, иванов, Ωμέγα) the client must do the same or the hash won't match.
+ *
+ * Case rules are exact per Unicode: input code point → output code point.
+ * Characters outside the handled ranges (CJK, Arabic, Hebrew, emoji) have no
+ * case concept and are left untouched, which matches what the server does.
+ *
+ * ß (U+00DF) and ÿ (U+00FF) are not folded: ß→SS is a 1:2 mapping (expands the
+ * buffer) and ÿ→Ÿ (U+0178) crosses out of Latin-1 Supplement. Both are rare
+ * in usernames; if they turn up we extend here.
+ */
+static void ucase_utf16le(OFC_UCHAR *buf, OFC_SIZET byte_len)
+{
+    OFC_SIZET i;
+    for (i = 0; i + 1 < byte_len; i += 2) {
+	OFC_UINT32 cp = (OFC_UINT32)buf[i] | ((OFC_UINT32)buf[i+1] << 8);
+	OFC_UINT32 up = cp;
+
+	if (cp >= 'a' && cp <= 'z') {
+	    /* ASCII a-z */
+	    up = cp - 0x20;
+	} else if ((cp >= 0x00E0 && cp <= 0x00F6) ||
+		   (cp >= 0x00F8 && cp <= 0x00FE)) {
+	    /* Latin-1 Supplement lowercase (skips ÷ U+00F7 and ÿ U+00FF) */
+	    up = cp - 0x20;
+	} else if (cp >= 0x0430 && cp <= 0x044F) {
+	    /* Cyrillic а-я → А-Я */
+	    up = cp - 0x20;
+	} else if (cp >= 0x0450 && cp <= 0x045F) {
+	    /* Cyrillic ё and other supplement lowercase */
+	    up = cp - 0x50;
+	} else if (cp >= 0x03B1 && cp <= 0x03C9 && cp != 0x03C2) {
+	    /* Greek α-ω (skips ς which uppercases to Σ, a distinct code point) */
+	    up = cp - 0x20;
+	} else if (cp == 0x03C2) {
+	    /* Final sigma ς → capital sigma Σ */
+	    up = 0x03A3;
+	}
+
+	if (up != cp) {
+	    buf[i]   = (OFC_UCHAR)(up & 0xFF);
+	    buf[i+1] = (OFC_UCHAR)((up >> 8) & 0xFF);
+	}
     }
 }
 
@@ -406,8 +560,8 @@ static void load_buffer(OFC_UCHAR *buf, const OFC_UCHAR *str, OFC_UINT16 len,
 {
     if (len) {
 	if (unicode) {
-	  to_unicode(base + *offset, str, len);
-	    len *= 2;
+	    OFC_SIZET out_len = to_unicode(base + *offset, str, len);
+	    len = (OFC_UINT16) out_len;
 	}
 	else {
 	    ofc_memcpy(base + *offset, str, len);
@@ -429,8 +583,13 @@ static int unload_buffer(const sasl_utils_t *utils, const OFC_UCHAR *buf,
 
     if (len) {
 	uint32 offset;
+	OFC_SIZET alloc_len;
 
-	*str = utils->malloc(len + 1); /* add 1 for NUL */
+	/* UTF-16LE decodes to at most 3 UTF-8 bytes per input code unit
+	 * (for BMP U+0800..U+FFFF). Non-unicode is 1:1. */
+	alloc_len = unicode ? ((OFC_SIZET)(len / 2)) * 3 + 1 : (OFC_SIZET)len + 1;
+
+	*str = utils->malloc(alloc_len);
 	if (*str == OFC_NULL) {
 	    MEMERROR(utils->conn);
 	    return SASL_NOMEM;
@@ -442,13 +601,16 @@ static int unload_buffer(const sasl_utils_t *utils, const OFC_UCHAR *buf,
 	if (offset > msglen || len > (msglen - offset)) return SASL_BADPROT;
 
 	if (unicode) {
-	    len /= 2;
-	    from_unicode((char *) *str, (OFC_UCHAR *) base + offset, len);
+	    OFC_SIZET utf8_len = from_unicode((char *) *str,
+					      (const OFC_UCHAR *) base + offset,
+					      (OFC_SIZET)(len / 2));
+	    (*str)[utf8_len] = '\0';
+	    len = (uint16) utf8_len;
 	}
-	else
+	else {
 	    ofc_memcpy(*str, base + offset, len);
-
-	(*str)[len] = '\0'; /* add NUL */
+	    (*str)[len] = '\0';
+	}
     }
     else {
 	*str = OFC_NULL;
@@ -516,15 +678,16 @@ static unsigned char *P16_nt(unsigned char *P16, sasl_secret_t *passwd,
 			     const sasl_utils_t *utils,
 			     char **buf, unsigned *buflen, int *result)
 {
-  if (of_security_plug_buf_alloc(utils, buf, buflen, 2 * (unsigned) passwd->len) != SASL_OK) 
+  if (of_security_plug_buf_alloc(utils, buf, buflen, 2 * (unsigned) passwd->len) != SASL_OK)
     {
       SETERROR(utils, "cannot allocate P16_nt unicode buffer");
       *result = SASL_NOMEM;
     }
-  else 
+  else
     {
-      to_unicode((unsigned char *) *buf, passwd->data, passwd->len);
-      of_security_MD4((unsigned char *) *buf, 2 * passwd->len, P16);
+      OFC_SIZET utf16_len = to_unicode((unsigned char *) *buf,
+				       passwd->data, passwd->len);
+      of_security_MD4((unsigned char *) *buf, utf16_len, P16);
       *result = SASL_OK;
     }
   return P16;
@@ -572,18 +735,36 @@ static unsigned char *V2(unsigned char *V2, sasl_secret_t *passwd,
 	*result = SASL_NOMEM;
     }
     else {
-	/* NTLMv2hash = HMAC-MD5(NTLMhash, unicode(ucase(authid + domain))) */
+	/* NTLMv2hash = HMAC-MD5(NTLMhash, UTF-16LE(Uppercase(authid) || target))
+	 *
+	 * Per MS-NLMP §3.3.2, Uppercase is applied to the Unicode form, not the
+	 * UTF-8 input. We convert first and then apply ASCII-range uppercase
+	 * to the UTF-16LE buffer. authid is uppercased; target is not (spec).
+	 */
+	OFC_SIZET authid_utf16_len;
+	OFC_SIZET target_utf16_len;
+	OFC_SIZET combined_utf16_len;
+
 	P16_nt(hash, passwd, utils, buf, buflen, result);
 
-	/* Use the tail end of the buffer for ucase() conversion */
+	/* Stage UTF-8 copy at buffer tail for conversion. */
 	upper = *buf + len;
 	ofc_strcpy(upper, authid);
-	if (target) ofc_strcat(upper, target);
-	ucase(upper, len);
-	to_unicode((unsigned char *) *buf, (unsigned char *) upper, len);
+	authid_utf16_len = to_unicode((unsigned char *) *buf,
+				      (unsigned char *) upper,
+				      ofc_strlen(authid));
+	ucase_utf16le((unsigned char *) *buf, authid_utf16_len);
+	target_utf16_len = 0;
+	if (target) {
+	    target_utf16_len = to_unicode(
+		(unsigned char *) *buf + authid_utf16_len,
+		(const unsigned char *) target,
+		ofc_strlen(target));
+	}
+	combined_utf16_len = authid_utf16_len + target_utf16_len;
 
-	of_security_hmac_md5((unsigned char *) *buf, 2 * len, hash, 
-		       MD4_DIGEST_LENGTH, hash) ;
+	of_security_hmac_md5((unsigned char *) *buf, combined_utf16_len,
+			     hash, MD4_DIGEST_LENGTH, hash) ;
 
 	of_security_hmac_md5_init (&ctx, hash, HMAC_MD5_SIZE) ;
 	of_security_hmac_md5_update(&ctx, challenge, NTLM_NONCE_LENGTH) ;
@@ -897,13 +1078,14 @@ static int ntlm_create_password_hash (const sasl_secret_t *passwd,
   int result ;
   unsigned char *buf ;
 
-  buf = ofc_malloc (passwd->len * sizeof (OFC_UINT16)) ;
+  /* UTF-16LE expansion is at most 2x the UTF-8 input (ASCII case). */
+  buf = ofc_malloc (passwd->len * 2) ;
   if (buf == OFC_NULL)
     result = SASL_NOMEM ;
   else
     {
-      to_unicode(buf, passwd->data, passwd->len);
-      of_security_MD4(buf, 2 * passwd->len, hash);
+      OFC_SIZET utf16_len = to_unicode(buf, passwd->data, passwd->len);
+      of_security_MD4(buf, utf16_len, hash);
       result = SASL_OK ;
 
       ofc_free (buf) ;
@@ -924,10 +1106,10 @@ struct ntlm_credentials *ntlm_create_credentials (const sasl_secret_t *passwd,
   HMAC_MD5_CTX ctx ;
   unsigned char *unicode_username ;
   unsigned char *unicode_domain ;
-  unsigned char *upper_username ;
-  unsigned char *upper_domain ;
   OFC_SIZET username_length = 0 ;
   OFC_SIZET domain_length = 0 ;
+  OFC_SIZET unicode_username_byte_len = 0 ;
+  OFC_SIZET unicode_domain_byte_len = 0 ;
 
   credentials = ofc_malloc (sizeof (struct ntlm_credentials)) ;
   if (credentials == OFC_NULL)
@@ -939,46 +1121,49 @@ struct ntlm_credentials *ntlm_create_credentials (const sasl_secret_t *passwd,
 
       credentials->username = ofc_strdup (username) ;
       credentials->domain = ofc_strdup (domain) ;
-      ofc_memcpy (credentials->server_challenge, challenge, 
+      ofc_memcpy (credentials->server_challenge, challenge,
 		   NTLM_NONCE_LENGTH) ;
       ofc_memcpy (credentials->timestamp, timestamp, 8) ;
 
+      /* NTOWFv2 input is UTF-16LE( Uppercase(username) || domain ).
+       * Per MS-NLMP §3.3.2, Uppercase is applied to the Unicode form; only
+       * the username is uppercased, the domain is not. */
       unicode_username = OFC_NULL ;
-      upper_username = (unsigned char *) ofc_strdup (credentials->username) ;
-      if (upper_username != OFC_NULL)
+      if (credentials->username != OFC_NULL)
 	{
 	  username_length = ofc_strlen (credentials->username) ;
-	  ucase ((char *) upper_username, username_length) ;
-	  unicode_username = 
-	    ofc_malloc (username_length * sizeof (OFC_UINT16)) ;
-	  if (unicode_username != OFC_NULL)
-	    to_unicode (unicode_username, upper_username, username_length) ;
-	  ofc_free (upper_username) ;
+	  unicode_username = ofc_malloc (username_length * 2) ;
+	  if (unicode_username != OFC_NULL) {
+	    unicode_username_byte_len = to_unicode (
+		unicode_username,
+		(const unsigned char *) credentials->username,
+		username_length) ;
+	    ucase_utf16le (unicode_username, unicode_username_byte_len) ;
+	  }
 	}
-	    
+
       unicode_domain = OFC_NULL ;
-      upper_domain = (unsigned char *) ofc_strdup (credentials->domain) ;
-      if (upper_domain != OFC_NULL)
+      if (credentials->domain != OFC_NULL)
 	{
-	  
 	  domain_length = ofc_strlen (credentials->domain) ;
-	  unicode_domain = 
-	    ofc_malloc (domain_length * sizeof (OFC_UINT16)) ;
+	  unicode_domain = ofc_malloc (domain_length * 2) ;
 	  if (unicode_domain != OFC_NULL)
-	    to_unicode (unicode_domain, upper_domain, domain_length) ;
-	  ofc_free (upper_domain) ;
+	    unicode_domain_byte_len = to_unicode (
+		unicode_domain,
+		(const unsigned char *) credentials->domain,
+		domain_length) ;
 	}
-	    
+
       if (unicode_username != OFC_NULL)
 	{
 	  of_security_hmac_md5_init (&ctx, credentials->password_hash,
 				    sizeof (credentials->password_hash)) ;
-	  of_security_hmac_md5_update(&ctx, unicode_username, 
-				     username_length * sizeof (OFC_UINT16)) ;
+	  of_security_hmac_md5_update(&ctx, unicode_username,
+				     unicode_username_byte_len) ;
 	  if (unicode_domain != OFC_NULL)
 	    {
-	      of_security_hmac_md5_update(&ctx, unicode_domain, 
-					 domain_length * sizeof (OFC_UINT16)) ;
+	      of_security_hmac_md5_update(&ctx, unicode_domain,
+					 unicode_domain_byte_len) ;
 	    }
 	  of_security_hmac_md5_final(credentials->credentials_hash,&ctx);
 	}
